@@ -1,0 +1,220 @@
+# GitLab Kubernetes Agent - CI/CD Pipeline
+# This pipeline deploys applications to Kubernetes using the GitLab Agent
+# No kubeconfig file storage required - agent handles authentication securely
+
+# =============================================================================
+# VARIABLES
+# =============================================================================
+variables:
+  # KUBE_CONTEXT format: {group}/{project}:{agent-name}
+  # Update this with your actual project path and agent name
+  KUBE_CONTEXT: "your-group/gitlab-agent-test:agent-new"
+
+  # Application configuration
+  APP_NAME: "gitlab-agent-demo-app"
+  NAMESPACE: "default"
+
+# =============================================================================
+# STAGES
+# =============================================================================
+stages:
+  - validate
+  - configure
+  - deploy
+  - verify
+
+# =============================================================================
+# TEMPLATES
+# =============================================================================
+.kubectl-base:
+  before_script:
+    - kubectl version --client
+    - echo "Using context $KUBE_CONTEXT"
+  tags:
+    - ec2-runner
+
+# =============================================================================
+# JOBS
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Stage: Validate
+# -----------------------------------------------------------------------------
+validate-manifests:
+  stage: validate
+  tags:
+    - ec2-runner
+  script:
+    - echo "Validating Kubernetes manifests..."
+    - kubectl apply --dry-run=client -f application.yml
+    - echo "Manifest validation successful!"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_MERGE_REQUEST_ID
+  allow_failure: false
+
+# -----------------------------------------------------------------------------
+# Stage: Configure
+# -----------------------------------------------------------------------------
+aws-configuration:
+  stage: configure
+  tags:
+    - ec2-runner
+  script:
+    - echo "Configuring AWS credentials..."
+    - aws configure set aws_access_key_id $AWS_ACCESS_KEY_ID
+    - aws configure set aws_secret_access_key $AWS_SECRET_ACCESS_KEY
+    - aws configure set region $AWS_DEFAULT_REGION
+    - echo "AWS configuration complete!"
+    - aws sts get-caller-identity
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# -----------------------------------------------------------------------------
+# Stage: Deploy
+# -----------------------------------------------------------------------------
+deploy-to-kubernetes:
+  stage: deploy
+  extends: .kubectl-base
+  needs:
+    - job: aws-configuration
+      artifacts: false
+    - job: validate-manifests
+      artifacts: false
+  script:
+    - echo "Setting Kubernetes context..."
+    - kubectl config use-context $KUBE_CONTEXT
+
+    - echo "Deploying application to Kubernetes..."
+    - kubectl apply -f application.yml
+
+    - echo "Waiting for deployment to complete..."
+    - kubectl rollout status deployment/$APP_NAME --timeout=300s
+
+    - echo "Deployment successful!"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+  environment:
+    name: production
+    kubernetes:
+      namespace: $NAMESPACE
+
+# Alternative: Deploy with image tag from pipeline
+deploy-with-tag:
+  stage: deploy
+  extends: .kubectl-base
+  needs:
+    - job: aws-configuration
+      artifacts: false
+  script:
+    - kubectl config use-context $KUBE_CONTEXT
+
+    # Update image tag if CI_COMMIT_TAG is set
+    - |
+      if [ -n "$CI_COMMIT_TAG" ]; then
+        echo "Deploying with tag: $CI_COMMIT_TAG"
+        sed -i "s|image:.*|image: $CI_REGISTRY_IMAGE:$CI_COMMIT_TAG|g" application.yml
+      fi
+
+    - kubectl apply -f application.yml
+    - kubectl rollout status deployment/$APP_NAME --timeout=300s
+  rules:
+    - if: $CI_COMMIT_TAG
+  when: manual
+
+# -----------------------------------------------------------------------------
+# Stage: Verify
+# -----------------------------------------------------------------------------
+verify-deployment:
+  stage: verify
+  extends: .kubectl-base
+  needs:
+    - deploy-to-kubernetes
+  script:
+    - kubectl config use-context $KUBE_CONTEXT
+
+    - echo "=== Deployment Status ==="
+    - kubectl get deployment $APP_NAME -o wide
+
+    - echo "=== Pod Status ==="
+    - kubectl get pods -l app=demo-app -o wide
+
+    - echo "=== Service Status ==="
+    - kubectl get service gitlab-agent-demo-service -o wide
+
+    - echo "=== Events (last 5 minutes) ==="
+    - kubectl get events --sort-by='.lastTimestamp' | tail -20
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# Get LoadBalancer URL
+get-service-url:
+  stage: verify
+  extends: .kubectl-base
+  needs:
+    - deploy-to-kubernetes
+  script:
+    - kubectl config use-context $KUBE_CONTEXT
+
+    - echo "Waiting for LoadBalancer IP/DNS..."
+    - |
+      for i in $(seq 1 30); do
+        EXTERNAL_IP=$(kubectl get service gitlab-agent-demo-service -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || \
+                      kubectl get service gitlab-agent-demo-service -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)
+        if [ -n "$EXTERNAL_IP" ]; then
+          echo "Service is available at: http://$EXTERNAL_IP"
+          break
+        fi
+        echo "Waiting for external IP... ($i/30)"
+        sleep 10
+      done
+
+    - |
+      if [ -z "$EXTERNAL_IP" ]; then
+        echo "Warning: External IP not available yet. Check manually with:"
+        echo "kubectl get service gitlab-agent-demo-service"
+      fi
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# -----------------------------------------------------------------------------
+# Manual Operations
+# -----------------------------------------------------------------------------
+rollback:
+  stage: deploy
+  extends: .kubectl-base
+  script:
+    - kubectl config use-context $KUBE_CONTEXT
+    - echo "Rolling back deployment..."
+    - kubectl rollout undo deployment/$APP_NAME
+    - kubectl rollout status deployment/$APP_NAME --timeout=300s
+    - echo "Rollback complete!"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+  when: manual
+
+scale-deployment:
+  stage: deploy
+  extends: .kubectl-base
+  script:
+    - kubectl config use-context $KUBE_CONTEXT
+    - echo "Scaling deployment to $REPLICAS replicas..."
+    - kubectl scale deployment/$APP_NAME --replicas=${REPLICAS:-2}
+    - kubectl rollout status deployment/$APP_NAME --timeout=300s
+  variables:
+    REPLICAS: "3"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+  when: manual
+
+delete-deployment:
+  stage: deploy
+  extends: .kubectl-base
+  script:
+    - kubectl config use-context $KUBE_CONTEXT
+    - echo "Deleting deployment..."
+    - kubectl delete -f application.yml --ignore-not-found=true
+    - echo "Deployment deleted!"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+  when: manual

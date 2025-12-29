@@ -1,0 +1,81 @@
+# GitLab Kubernetes Agent Configuration
+# ======================================
+# This file authorizes the agent to access specific projects
+# Path must be: .gitlab/agents/{agent-name}/config.yaml
+
+# =============================================================================
+# CI/CD ACCESS CONFIGURATION
+# =============================================================================
+# Authorize CI/CD pipelines to use this agent for deployments
+
+ci_access:
+  # List of projects that can use this agent
+  projects:
+    # Format: {group}/{project-name}
+    # Update with your actual project path
+    - id: your-group/gitlab-agent-test
+
+  # Alternatively, authorize entire groups:
+  # groups:
+  #   - id: your-group
+  #     default_namespace: default
+
+# =============================================================================
+# GITOPS CONFIGURATION (Optional)
+# =============================================================================
+# Enables automatic synchronization of manifests to cluster
+
+# gitops:
+#   manifest_projects:
+#     - id: your-group/gitlab-agent-test
+#       default_namespace: default
+#       paths:
+#         # Path globs for manifest files
+#         - glob: 'manifests/**/*.yaml'
+#         - glob: 'manifests/**/*.yml'
+#       # Reconcile interval (default: 5m)
+#       reconcile_timeout: 5m
+#       # Dry run mode (default: false)
+#       dry_run: false
+
+# =============================================================================
+# OBSERVABILITY CONFIGURATION (Optional)
+# =============================================================================
+# Configure agent observability features
+
+# observability:
+#   logging:
+#     level: debug  # debug, info, warn, error
+#     grpc_level: warn
+
+# =============================================================================
+# REMOTE DEVELOPMENT (Optional)
+# =============================================================================
+# Enable remote development workspaces
+
+# remote_development:
+#   enabled: true
+#   dns_zone: "workspaces.example.com"
+
+# =============================================================================
+# USER ACCESS (Optional)
+# =============================================================================
+# Configure user access to Kubernetes dashboard
+
+# user_access:
+#   access_as:
+#     agent: {}
+#   projects:
+#     - id: your-group/gitlab-agent-test
+
+# =============================================================================
+# FLUX INTEGRATION (Optional)
+# =============================================================================
+# Enable Flux for GitOps workflows
+
+# flux:
+#   resource_inclusions:
+#     - api_groups: ["apps"]
+#       kinds: ["Deployment", "DaemonSet", "StatefulSet"]
+#     - api_groups: [""]
+#       kinds: ["Service", "ConfigMap", "Secret"]

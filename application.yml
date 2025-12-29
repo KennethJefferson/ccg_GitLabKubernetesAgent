@@ -1,0 +1,195 @@
+# Kubernetes Application Deployment Manifest
+# This file defines the Deployment and Service for the demo application
+# Deployed via GitLab Kubernetes Agent
+
+# =============================================================================
+# DEPLOYMENT
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitlab-agent-demo-app
+  labels:
+    app: demo-app
+    version: v1
+    managed-by: gitlab-agent
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: demo-app
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: demo-app
+        version: v1
+      annotations:
+        # Force redeployment by updating this timestamp
+        # kubectl.kubernetes.io/restartedAt: "2024-01-15T00:00:00Z"
+    spec:
+      containers:
+        - name: demo-app
+          # Update with your actual Docker image
+          image: nginx:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 80
+              protocol: TCP
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+            limits:
+              memory: "128Mi"
+              cpu: "100m"
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # Environment variables (optional)
+          env:
+            - name: APP_ENV
+              value: "production"
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+      # Pod disruption budget considerations
+      terminationGracePeriodSeconds: 30
+
+---
+# =============================================================================
+# SERVICE - LoadBalancer
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitlab-agent-demo-service
+  labels:
+    app: demo-app
+    managed-by: gitlab-agent
+  annotations:
+    # AWS-specific annotations for ALB (optional)
+    # service.beta.kubernetes.io/aws-load-balancer-type: "nlb"
+    # service.beta.kubernetes.io/aws-load-balancer-internal: "false"
+spec:
+  type: LoadBalancer
+  selector:
+    app: demo-app
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 80
+  # Session affinity (optional)
+  # sessionAffinity: ClientIP
+  # sessionAffinityConfig:
+  #   clientIP:
+  #     timeoutSeconds: 10800
+
+---
+# =============================================================================
+# HORIZONTAL POD AUTOSCALER (Optional)
+# =============================================================================
+# apiVersion: autoscaling/v2
+# kind: HorizontalPodAutoscaler
+# metadata:
+#   name: gitlab-agent-demo-hpa
+#   labels:
+#     app: demo-app
+# spec:
+#   scaleTargetRef:
+#     apiVersion: apps/v1
+#     kind: Deployment
+#     name: gitlab-agent-demo-app
+#   minReplicas: 2
+#   maxReplicas: 10
+#   metrics:
+#     - type: Resource
+#       resource:
+#         name: cpu
+#         target:
+#           type: Utilization
+#           averageUtilization: 70
+#     - type: Resource
+#       resource:
+#         name: memory
+#         target:
+#           type: Utilization
+#           averageUtilization: 80
+
+---
+# =============================================================================
+# CONFIGMAP (Optional - for application configuration)
+# =============================================================================
+# apiVersion: v1
+# kind: ConfigMap
+# metadata:
+#   name: gitlab-agent-demo-config
+#   labels:
+#     app: demo-app
+# data:
+#   app.properties: |
+#     server.port=8080
+#     logging.level=INFO
+#   nginx.conf: |
+#     server {
+#       listen 80;
+#       location / {
+#         root /usr/share/nginx/html;
+#         index index.html;
+#       }
+#     }
+
+---
+# =============================================================================
+# INGRESS (Alternative to LoadBalancer - for more complex routing)
+# =============================================================================
+# apiVersion: networking.k8s.io/v1
+# kind: Ingress
+# metadata:
+#   name: gitlab-agent-demo-ingress
+#   labels:
+#     app: demo-app
+#   annotations:
+#     kubernetes.io/ingress.class: nginx
+#     # cert-manager.io/cluster-issuer: letsencrypt-prod
+# spec:
+#   rules:
+#     - host: demo.example.com
+#       http:
+#         paths:
+#           - path: /
+#             pathType: Prefix
+#             backend:
+#               service:
+#                 name: gitlab-agent-demo-service
+#                 port:
+#                   number: 80
+#   # TLS configuration (optional)
+#   # tls:
+#   #   - hosts:
+#   #       - demo.example.com
+#   #     secretName: demo-tls-secret
